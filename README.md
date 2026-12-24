@@ -13,8 +13,7 @@ Keep any web page in a small window on top of everything else on your Mac, inclu
 
 Needs macOS 13 or later, on Apple silicon or Intel. PiP lives in the menu bar and has no Dock icon.
 
-> **Not notarized yet.** The app is signed with a Developer ID, but on other Macs macOS blocks it the first time.
-> To open it, go to System Settings → Privacy & Security and choose **Open Anyway**.
+PiP is signed and notarized by Apple.
 
 ## Use
 
