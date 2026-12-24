@@ -23,13 +23,16 @@ Point at the window and the control bar appears next to it. Move away and only t
 | To | Do this |
 |---|---|
 | Open a page | Click the address in the bar, or press ⌘L |
-| Move it | Drag the bar. Let go near a corner and it snaps there |
-| Dock to a corner | ⌘1 to ⌘4, or the size and position button |
-| Resize | Drag an edge, or ⌥⌘1 to ⌥⌘3 |
+| Move it | Drag anywhere on the page or the bar. Let go near a corner, or throw it at one, and it snaps there |
+| Dock to a corner | ⌘1 to ⌘4, or the … menu |
+| Resize | S, M or L in the bar, ⌥⌘1 to ⌥⌘3, or drag an edge |
 | Minimize or restore | ⌘M, or click the pill |
 | Reload | ⌘R |
 
 Shortcuts work while PiP has keyboard focus. Click its window first.
+
+Seek bars, sliders and text boxes keep their own drag. Hold ⌥ to give any other drag to the page,
+for example to select text.
 
 A site's full-screen button fills the PiP window, not the whole display.
 
@@ -57,6 +60,7 @@ Use `SKIP_NOTARIZE=1 ./release.sh` to stop after packaging.
 |---|---|
 | `Sources/PiPController.swift` | The window: page, hover, docking, sizes, minimizing |
 | `Sources/ControlBar.swift` | The floating control bar |
+| `Sources/PageDrag.swift` | Moves the window when you drag the page |
 | `Sources/Menus.swift` | Menus and keyboard shortcuts |
 | `Sources/Pages.swift` | Start page and error page |
 | `Sources/FullscreenShim.swift` | Keeps full screen inside the window |

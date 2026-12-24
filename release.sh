@@ -5,13 +5,13 @@
 #   xcrun notarytool store-credentials PiP-notary --apple-id <you@example.com> --team-id QFH65RZ2JG
 #   (it prompts for an app-specific password from https://account.apple.com)
 #
-# Usage: ./release.sh            # VERSION=1.2 ./release.sh to bump
+# Usage: ./release.sh            # VERSION=1.3 ./release.sh to bump
 set -euo pipefail
 cd "$(dirname "$0")"
 
 export SIGN_ID="${SIGN_ID:-Developer ID Application: Nimish Mehta (QFH65RZ2JG)}"
 PROFILE="${NOTARY_PROFILE:-PiP-notary}"
-export VERSION="${VERSION:-1.1}"
+export VERSION="${VERSION:-1.2}"
 DMG="dist/PiP-$VERSION.dmg"
 
 ./build.sh

@@ -41,6 +41,65 @@ final class BarButton: NSButton {
     }
 }
 
+/// S / M / L, with the current size lit.
+final class SizeSwitch: NSView {
+    var onChoose: ((SizePreset) -> Void)?
+    var selected: SizePreset? { didSet { if selected != oldValue { refresh() } } }
+    private var buttons: [NSButton] = []
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 13
+        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        buttons = SizePreset.allCases.map { preset in
+            let b = SizeButton(title: String(preset.title.prefix(1)), target: self, action: #selector(chosen(_:)))
+            b.tag = preset.rawValue
+            b.toolTip = "\(preset.title) (⌥⌘\(preset.rawValue + 1))"
+            b.setAccessibilityLabel("\(preset.title) size")
+            b.isBordered = false
+            b.wantsLayer = true
+            b.layer?.cornerRadius = 11
+            b.translatesAutoresizingMaskIntoConstraints = false
+            b.widthAnchor.constraint(equalToConstant: 26).isActive = true
+            b.heightAnchor.constraint(equalToConstant: 22).isActive = true
+            return b
+        }
+        let stack = NSStackView(views: buttons)
+        stack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            heightAnchor.constraint(equalToConstant: 26),
+        ])
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    @objc private func chosen(_ sender: NSButton) { SizePreset(rawValue: sender.tag).map { onChoose?($0) } }
+
+    private func refresh() {
+        for b in buttons {
+            let on = b.tag == selected?.rawValue
+            b.layer?.backgroundColor = on ? NSColor.white.withAlphaComponent(0.2).cgColor : nil
+            b.attributedTitle = NSAttributedString(string: b.title, attributes: [
+                .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
+                .foregroundColor: on ? NSColor.labelColor : NSColor.secondaryLabelColor,
+            ])
+            b.setAccessibilitySelected(on)
+        }
+    }
+
+    private final class SizeButton: NSButton {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+}
+
 /// Shows the short site name, and the full address while it is being edited.
 final class AddressField: NSTextField {
     var onFocus: (() -> Void)?
@@ -71,6 +130,7 @@ final class ControlBar: NSPanel, NSTextFieldDelegate {
 
     let surface = DragSurface()
     let address = AddressField()
+    let sizes = SizeSwitch()
     private(set) var isEditing = false
 
     private let back: BarButton
@@ -125,8 +185,7 @@ final class ControlBar: NSPanel, NSTextFieldDelegate {
         address.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         address.onFocus = { [weak self] in self?.beginEditing() }
 
-        let layoutButton = BarButton(symbol: "rectangle.inset.bottomright.filled", tip: "Size and position",
-                                     target: controller, action: #selector(PiPController.showLayoutMenu(_:)))
+        sizes.onChoose = { [weak controller] in controller?.resize(to: $0) }
         let more = BarButton(symbol: "ellipsis", tip: "More", target: controller,
                              action: #selector(PiPController.showMoreMenu(_:)))
         let minimize = BarButton(symbol: "minus", tip: "Minimize (⌘M)", target: controller,
@@ -134,10 +193,11 @@ final class ControlBar: NSPanel, NSTextFieldDelegate {
         let close = BarButton(symbol: "xmark", tip: "Quit PiP (⌘Q)", target: controller,
                               action: #selector(PiPController.quit))
 
-        let stack = NSStackView(views: [back, address, layoutButton, more, minimize, close])
+        let stack = NSStackView(views: [back, address, sizes, more, minimize, close])
         stack.spacing = 2
         stack.setCustomSpacing(6, after: back)
         stack.setCustomSpacing(8, after: address)
+        stack.setCustomSpacing(6, after: sizes)
         stack.translatesAutoresizingMaskIntoConstraints = false
         surface.addSubview(stack)
         NSLayoutConstraint.activate([

@@ -38,6 +38,7 @@ private enum Defaults {
 
 private let edgeMargin: CGFloat = 16
 private let snapDistance: CGFloat = 90
+private let throwSpeed: CGFloat = 900   // points per second
 private let videoRadius: CGFloat = 14
 private let barGap: CGFloat = 8
 private let pillSize = NSSize(width: 220, height: 40)
@@ -47,6 +48,13 @@ private let smallestVideo = NSSize(width: 256, height: 144)
 final class PiPWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    /// Sees mouse events first. Returning true keeps one from the page.
+    var intercept: ((NSEvent) -> Bool)?
+
+    override func sendEvent(_ event: NSEvent) {
+        if intercept?(event) != true { super.sendEvent(event) }
+    }
 }
 
 /// Reports the pointer entering the video, even while another app is active.
@@ -67,6 +75,7 @@ final class PiPController: NSObject, NSWindowDelegate, NSMenuItemValidation,
                            WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     let window: PiPWindow
     let webView: WKWebView
+    let pageDrag = PageDrag()
 
     private var bar: ControlBar!
     private let content = HoverView(frame: NSRect(origin: .zero, size: SizePreset.medium.size))
@@ -84,6 +93,7 @@ final class PiPController: NSObject, NSWindowDelegate, NSMenuItemValidation,
     private var barTimer: Timer?
     private var barHideAt = Date.distantPast
     private var drag: (mouse: NSPoint, origin: NSPoint)?
+    private var trail: [(time: TimeInterval, at: NSPoint)] = []   // recent pointer positions, for throws
 
     private var animates: Bool { !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
@@ -98,7 +108,8 @@ final class PiPController: NSObject, NSWindowDelegate, NSMenuItemValidation,
         config.preferences.isElementFullscreenEnabled = false
         config.userContentController.addUserScript(WKUserScript(
             source: FullscreenShim.source, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        webView = WKWebView(frame: content.bounds, configuration: config)
+        pageDrag.install(in: config)
+        webView = PageView(frame: content.bounds, configuration: config)
         webView.customUserAgent =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
         webView.allowsBackForwardNavigationGestures = true
@@ -114,6 +125,11 @@ final class PiPController: NSObject, NSWindowDelegate, NSMenuItemValidation,
                          onSubmit: { [weak self] in self?.open($0) },
                          onEditingChanged: { [weak self] in self?.barEditingChanged() })
         bar.surface.onDrag = { [weak self] in self?.dragged($0) }
+        window.intercept = { [weak self] in self?.pageDrag.handle($0) ?? false }
+        pageDrag.alwaysMoves = { [weak self] in self?.isMinimized ?? false }
+        pageDrag.onBegin = { [weak self] in self?.beginDrag(from: $0); self?.hideBar() }
+        pageDrag.onMove = { [weak self] in self?.continueDrag() }
+        pageDrag.onEnd = { [weak self] in self?.endDrag() }
 
         configureWindow()
         buildContent()
@@ -134,7 +150,6 @@ final class PiPController: NSObject, NSWindowDelegate, NSMenuItemValidation,
 
     private func configureWindow() {
         window.title = "PiP"
-        window.isMovableByWindowBackground = true
         window.isFloatingPanel = true   // must come before `level`, which it resets
         window.level = .statusBar
         window.hidesOnDeactivate = false
@@ -212,8 +227,10 @@ final class PiPController: NSObject, NSWindowDelegate, NSMenuItemValidation,
             stack.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -6),
             stack.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
         ])
-        pill.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(toggleMinimize)))
+        pill.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(pillClicked)))
     }
+
+    @objc private func pillClicked() { if !pageDrag.didMove { toggleMinimize() } }
 
     private func observePage() {
         observers = [
@@ -314,6 +331,7 @@ final class PiPController: NSObject, NSWindowDelegate, NSMenuItemValidation,
         guard !isMinimized, window.isVisible else { return }
         barHideAt = max(barHideAt, Date().addingTimeInterval(seconds))
         guard barTimer == nil else { return }
+        bar.sizes.selected = SizePreset.allCases.first { $0.size == window.frame.size }
         if bar.parent == nil {
             placeBar()
             window.addChildWindow(bar, ordered: .above)
@@ -368,30 +386,50 @@ final class PiPController: NSObject, NSWindowDelegate, NSMenuItemValidation,
     }
 
     private func dragged(_ phase: NSEvent.EventType) {
-        let mouse = NSEvent.mouseLocation
         switch phase {
-        case .leftMouseDown:
-            drag = (mouse, window.frame.origin)
-        case .leftMouseDragged:
-            guard let drag else { return }
-            window.setFrameOrigin(NSPoint(x: drag.origin.x + mouse.x - drag.mouse.x,
-                                          y: drag.origin.y + mouse.y - drag.mouse.y))
-        default:
-            guard drag != nil else { return }
-            drag = nil
-            snapToNearestCorner()
+        case .leftMouseDown: beginDrag(from: pageDrag.pointer())
+        case .leftMouseDragged: continueDrag()
+        default: endDrag()
         }
+    }
+
+    private func beginDrag(from mouse: NSPoint) {
+        // Catch the window if it is still gliding to a corner
+        NSAnimationContext.runAnimationGroup { $0.duration = 0; window.animator().setFrame(window.frame, display: true) }
+        drag = (mouse, window.frame.origin)
+        trail = []
+    }
+
+    private func continueDrag() {
+        guard let drag else { return }
+        let mouse = pageDrag.pointer(), now = ProcessInfo.processInfo.systemUptime
+        trail = trail.filter { now - $0.time < 0.1 } + [(now, mouse)]
+        window.setFrameOrigin(NSPoint(x: drag.origin.x + mouse.x - drag.mouse.x,
+                                      y: drag.origin.y + mouse.y - drag.mouse.y))
+    }
+
+    private func endDrag() {
+        guard drag != nil else { return }
+        drag = nil
+        let now = ProcessInfo.processInfo.systemUptime
+        var throwBy = NSPoint.zero
+        if let first = trail.first, let last = trail.last, now - last.time < 0.05, last.time - first.time > 0.01 {
+            let seconds = CGFloat(last.time - first.time)
+            let speed = NSPoint(x: (last.at.x - first.at.x) / seconds, y: (last.at.y - first.at.y) / seconds)
+            if hypot(speed.x, speed.y) > throwSpeed { throwBy = NSPoint(x: speed.x * 0.25, y: speed.y * 0.25) }
+        }
+        settle(throwBy: throwBy)
     }
 
     // MARK: Size and position
 
     /// The visible screen area the window can use, inside a small margin.
-    private func dockArea() -> NSRect {
-        ((window.screen ?? NSScreen.main ?? NSScreen.screens[0]).visibleFrame).insetBy(dx: edgeMargin, dy: edgeMargin)
+    private func dockArea(on screen: NSScreen? = nil) -> NSRect {
+        ((screen ?? window.screen ?? NSScreen.main ?? NSScreen.screens[0]).visibleFrame).insetBy(dx: edgeMargin, dy: edgeMargin)
     }
 
     private func fit(_ frame: NSRect, on screen: NSScreen? = nil) -> NSRect {
-        let area = screen.map { $0.visibleFrame.insetBy(dx: edgeMargin, dy: edgeMargin) } ?? dockArea()
+        let area = dockArea(on: screen)
         var f = frame
         f.size.width = min(f.width, area.width)
         f.size.height = min(f.height, area.height)
@@ -416,21 +454,38 @@ final class PiPController: NSObject, NSWindowDelegate, NSMenuItemValidation,
         move(to: corner.place(window.frame.size, in: dockArea()))
     }
 
-    @objc func sizeChosen(_ item: NSMenuItem) {
-        guard let preset = SizePreset(rawValue: item.tag) else { return }
+    @objc func sizeChosen(_ item: NSMenuItem) { resize(to: SizePreset(rawValue: item.tag) ?? .medium) }
+
+    func resize(to preset: SizePreset) {
         if isMinimized { toggleMinimize() }
         move(to: fit(corner.place(preset.size, in: window.frame)))
+        showBar(for: 2.5)   // the bar moves with the window, so leave time to follow it
     }
 
-    private func snapToNearestCorner() {
-        let area = dockArea(), now = window.frame
+    /// After a drag: a throw goes to the corner it was aimed at, a drop near a corner snaps to it,
+    /// and a drop anywhere else stays there.
+    private func settle(throwBy: NSPoint) {
+        let mouse = pageDrag.pointer()
+        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }   // where the user let go
+        let area = dockArea(on: screen), dropped = window.frame, thrown = throwBy != .zero
+        let now = dropped.offsetBy(dx: throwBy.x, dy: throwBy.y)
         func distance(_ c: Corner) -> CGFloat {
             let f = c.place(now.size, in: area)
             return hypot(f.minX - now.minX, f.minY - now.minY)
         }
         let nearest = Corner.allCases.min { distance($0) < distance($1) }!
         setCorner(nearest)
-        move(to: distance(nearest) < snapDistance ? nearest.place(now.size, in: area) : fit(now))
+        let target = thrown || distance(nearest) < snapDistance ? nearest.place(now.size, in: area) : fit(dropped, on: screen)
+        NSAnimationContext.runAnimationGroup({
+            $0.duration = animates ? 0.28 : 0
+            $0.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1)
+            window.animator().setFrame(target, display: true)
+        }, completionHandler: { [weak self] in
+            guard let self, self.drag == nil else { return }
+            self.saveFrame()
+            self.showBar(for: 1)
+            if self.bar.parent != nil { self.placeBar() }
+        })
     }
 
     // MARK: Minimize
@@ -498,6 +553,7 @@ final class PiPController: NSObject, NSWindowDelegate, NSMenuItemValidation,
 
     func windowDidResize(_ notification: Notification) {
         if bar.parent != nil { placeBar() }
+        bar.sizes.selected = SizePreset.allCases.first { $0.size == window.frame.size }
         updateProgress()
     }
 
@@ -506,7 +562,6 @@ final class PiPController: NSObject, NSWindowDelegate, NSMenuItemValidation,
 
     // MARK: Menus
 
-    @objc func showLayoutMenu(_ sender: NSButton) { pop(Menus.layout(self), from: sender) }
     @objc func showMoreMenu(_ sender: NSButton) { pop(Menus.main(self), from: sender) }
 
     private func pop(_ menu: NSMenu, from button: NSButton) {
